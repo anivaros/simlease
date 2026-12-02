@@ -6,7 +6,9 @@ name: release
 #   LICENSE          LICENSE at the tag
 #   LICENSE.sha256   its SHA-256, "<hash>  LICENSE"
 # URL: https://github.com/<owner>/<repo>/releases/download/vX.Y.Z/<asset>
-# Nothing is published unless the version check and the full test suite pass.
+# Nothing is published unless the version check (scripts/check-version.sh: tag =
+# SIMLEASE_VERSION, CHANGELOG section, empty Unreleased, tag above every other
+# release tag) and the full test suite pass. A re-run is safe at any point.
 
 on:
   push:
@@ -75,18 +77,40 @@ jobs:
           EOF
           } > notes.md
           cat notes.md
+      - name: Tag still points at the tested commit
+        # The release attaches to wherever the tag points now; the assets come from GITHUB_SHA.
+        run: |
+          remote="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v t="refs/tags/$TAG" '
+            $2 == t { commit = $1 } $2 == t "^{}" { peeled = $1 } END { print (peeled != "" ? peeled : commit) }')"
+          if [[ "$remote" != "$GITHUB_SHA" ]]; then
+            echo "::error::$TAG now points at ${remote:-nothing}, but this run built $GITHUB_SHA"
+            exit 1
+          fi
       - name: Publish
         # A draft first, so the release never appears without all of its assets.
+        # A re-run finishes a draft left by an earlier run and leaves a published release alone.
         run: |
-          gh release create "$TAG" --verify-tag --draft --title "simlease ${TAG#v}" --notes-file notes.md \
-            dist/simlease dist/simlease.sha256 dist/LICENSE dist/LICENSE.sha256
-          gh release edit "$TAG" --draft=false
+          assets=(dist/simlease dist/simlease.sha256 dist/LICENSE dist/LICENSE.sha256)
+          draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)"
+          case "$draft" in
+            none)
+              gh release create "$TAG" --verify-tag --draft --title "simlease ${TAG#v}" --notes-file notes.md "${assets[@]}"
+              gh release edit "$TAG" --draft=false ;;
+            true)
+              gh release upload "$TAG" "${assets[@]}" --clobber
+              gh release edit "$TAG" --notes-file notes.md --draft=false ;;
+            false)
+              echo "$TAG is already published; checking its assets only" ;;
+          esac
       - name: Download what a consumer downloads
         run: |
           mkdir check
           cd check
           for asset in simlease simlease.sha256 LICENSE LICENSE.sha256; do
-            curl -fsSL --retry 3 -o "$asset" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$asset"
+            # --retry-all-errors also retries a 404 from an asset URL that is not served yet.
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$asset" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$asset"
+            cmp "$asset" "../dist/$asset"
           done
           sha256sum -c simlease.sha256 LICENSE.sha256
           grep -qx "SIMLEASE_VERSION=\"${TAG#v}\"" simlease

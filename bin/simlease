@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SIMLEASE_VERSION="0.2.0"
+SIMLEASE_VERSION="0.3.0"
 CONFIG="${SIMLEASE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/simlease/config.json}"
 STATE_DIR="${SIMLEASE_STATE_DIR:-$HOME/Library/Application Support/simlease}"
 LEASE_DIR="$STATE_DIR/leases"
@@ -18,7 +18,8 @@ PREPARE_TIMEOUT="${SIMLEASE_PREPARE_TIMEOUT:-300}"
 RESTART_PAUSE_SECONDS="${SIMLEASE_RESTART_PAUSE_SECONDS:-3}"
 SIM_DEVICES_DIR="${SIMLEASE_SIM_DEVICES_DIR:-$HOME/Library/Developer/CoreSimulator/Devices}"
 SIM_LOGS_DIR="${SIMLEASE_SIM_LOGS_DIR:-$HOME/Library/Logs/CoreSimulator}"
-# `update` installs the latest release and requires its checksum at "$UPDATE_URL.sha256".
+# `update` installs the latest release and requires its checksum at "$UPDATE_URL.sha256",
+# so the URL must not end in a query string.
 UPDATE_URL="${SIMLEASE_UPDATE_URL:-https://github.com/anivaros/simlease/releases/latest/download/simlease}"
 
 usage() {
@@ -65,7 +66,7 @@ is_complete_simlease_script() {
 # Prints the sha256 from the first line of a "<hash>  <file>" checksum file, or fails.
 expected_sha256() {
   local hash
-  hash="$(awk 'NR == 1 { print $1 }' "$1")"
+  hash="$(awk 'NR == 1 { print tolower($1) }' "$1")"
   [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || return 1
   printf '%s\n' "$hash"
 }
@@ -88,7 +89,7 @@ cmd_update() {
   curl -fsSL --proto-redir =https --max-time 60 -o "$tmp" "$UPDATE_URL" || update_failed "cannot download $UPDATE_URL"
   curl -fsSL --proto-redir =https --max-time 60 -o "$tmp_sum" "$UPDATE_URL.sha256" || update_failed "cannot download $UPDATE_URL.sha256"
   expected="$(expected_sha256 "$tmp_sum")" || update_failed "$UPDATE_URL.sha256 is not a sha256 checksum"
-  actual="$(shasum -a 256 "$tmp" | awk '{ print $1 }')"
+  actual="$(shasum -a 256 "$tmp" | awk '{ print tolower($1) }')" || update_failed "cannot compute the sha256 of the download"
   [[ "$actual" == "$expected" ]] || update_failed "$UPDATE_URL does not match $UPDATE_URL.sha256"
   is_complete_simlease_script "$tmp" || update_failed "$UPDATE_URL is not a complete simlease script"
   if cmp -s "$tmp" "$self"; then

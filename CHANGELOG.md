@@ -2,14 +2,16 @@
 
 Each release lists the changes to what other tools depend on: config keys, exit codes, command names and flags, environment variables, and the text of `status` output and other messages that scripts or agents read. Internal changes are listed only when they change behaviour.
 
-The release workflow copies the section of a version into its GitHub release notes, and it refuses a tag whose version has no section here. Collect changes under `Unreleased`; rename that heading to the version when you cut a release (see "Releases" in the README).
+The release workflow copies the section of a version into its GitHub release notes, and it refuses a tag whose version has no section here. Collect changes under `Unreleased`; when you cut a release, rename that heading to `## X.Y.Z` and start a new, empty `## Unreleased` above it (see "Releases" in the README). A tag is refused while `## Unreleased` lists anything.
 
 ## Unreleased
+
+## 0.3.0
 
 ### Changed
 
 - `update` (and `upgrade`) installs the latest GitHub release instead of the `main` branch: the default `SIMLEASE_UPDATE_URL` is now `https://github.com/anivaros/simlease/releases/latest/download/simlease`.
-- `update` requires a checksum file at `$SIMLEASE_UPDATE_URL.sha256` (the first word is the hex SHA-256) and refuses, with exit 1, a download that does not match it. An override such as the old `raw.githubusercontent.com/.../main/bin/simlease` now fails, because the branch has no `.sha256` file.
+- `update` requires a checksum file at `$SIMLEASE_UPDATE_URL.sha256` (the first word is the hex SHA-256, in upper or lower case) and refuses, with exit 1, a download that does not match it. An override such as the old `raw.githubusercontent.com/.../main/bin/simlease` now fails, because the branch has no `.sha256` file. The URL must not end in a query string, since `.sha256` is appended to it.
 - `reclaim-unleased` reports a failed shutdown instead of claiming success. When `simctl shutdown` fails or times out, or the device is not `Shutdown` afterwards, it prints `simlease: could not shut down <udid>; gc will try again`, does not print `simlease: reclaimed unleased <purpose> device <udid>`, keeps the boot marker and the device's logs, and exits non-zero: with `simctl`'s own exit status, `124` when the shutdown timed out, or `1` when `simctl` succeeded but the device is still running. Before, it printed the `reclaimed unleased` line and exited 0 in every case. `release` and `gc` are unchanged: they print the same warning, leave the device to a later `gc` and exit 0.
 
 ### Added
@@ -18,7 +20,7 @@ The release workflow copies the section of a version into its GitHub release not
 
 ## 0.2.0
 
-Never tagged. Two different scripts report 0.2.0: commit `4b26476` (merge of pull request #1) and the later `a5ca7fa`; the `Unreleased` changes above are the difference. Changes since 0.1.0:
+Never tagged. Two different scripts report 0.2.0: commit `4b26476` (merge of pull request #1) and the later `a5ca7fa`, which adds the `reclaim-unleased` change listed under 0.3.0. Changes since 0.1.0:
 
 ### Added
 
