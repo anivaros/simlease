@@ -2,7 +2,10 @@ name: test
 
 on:
   push:
+    # A tag runs these tests through release.yml instead.
+    branches: ['**']
   pull_request:
+  workflow_call:
 
 jobs:
   test:
@@ -11,10 +14,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Syntax
         run: |
-          for file in bin/simlease install.sh test/run.sh test/stub/xcrun; do
+          for file in bin/simlease install.sh test/run.sh test/stub/xcrun scripts/check-version.sh; do
             bash -n "$file"
             /bin/bash -n "$file"
           done
+      - name: Changelog has a section for SIMLEASE_VERSION
+        run: /bin/bash scripts/check-version.sh
       - name: Tests (macOS /bin/bash 3.2)
         run: test/run.sh /bin/bash
       - name: Tests (bash 5)

@@ -1,0 +1,116 @@
+name: release
+
+# Pushing a tag vX.Y.Z publishes a GitHub release with these assets:
+#   simlease         bin/simlease at the tag
+#   simlease.sha256  its SHA-256, "<hash>  simlease" (shasum -a 256 -c simlease.sha256)
+#   LICENSE          LICENSE at the tag
+#   LICENSE.sha256   its SHA-256, "<hash>  LICENSE"
+# URL: https://github.com/<owner>/<repo>/releases/download/vX.Y.Z/<asset>
+# Nothing is published unless the version check (scripts/check-version.sh: tag =
+# SIMLEASE_VERSION, CHANGELOG section, empty Unreleased, tag above every other
+# release tag) and the full test suite pass. A re-run is safe at any point.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag, SIMLEASE_VERSION and CHANGELOG agree
+        run: scripts/check-version.sh "$GITHUB_REF_NAME"
+      - name: Tagged commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+  test:
+    needs: check
+    uses: ./.github/workflows/test.yml
+
+  publish:
+    needs: [check, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assets
+        run: |
+          mkdir dist
+          cp bin/simlease LICENSE dist/
+          cd dist
+          for asset in simlease LICENSE; do
+            sha256sum "$asset" > "$asset.sha256"
+          done
+          sha256sum -c simlease.sha256 LICENSE.sha256
+      - name: Release notes
+        run: |
+          version="${TAG#v}"
+          {
+            awk -v v="$version" '$1 == "##" { if (found) exit; found = ($2 == v); next } found' CHANGELOG.md
+            cat <<EOF
+
+          ## Assets
+
+          | Asset | What it is |
+          |---|---|
+          | \`simlease\` | \`bin/simlease\` at \`$TAG\`. Install it as an executable on \`PATH\`. |
+          | \`simlease.sha256\` | SHA-256 of \`simlease\`. Check with \`shasum -a 256 -c simlease.sha256\`. |
+          | \`LICENSE\` | The MIT license, to ship next to the script. |
+          | \`LICENSE.sha256\` | SHA-256 of \`LICENSE\`. |
+
+          Each \`.sha256\` file covers only the asset of the same name.
+          Download URL: \`https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/<asset>\`.
+          EOF
+          } > notes.md
+          cat notes.md
+      - name: Tag still points at the tested commit
+        # The release attaches to wherever the tag points now; the assets come from GITHUB_SHA.
+        run: |
+          remote="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk -v t="refs/tags/$TAG" '
+            $2 == t { commit = $1 } $2 == t "^{}" { peeled = $1 } END { print (peeled != "" ? peeled : commit) }')"
+          if [[ "$remote" != "$GITHUB_SHA" ]]; then
+            echo "::error::$TAG now points at ${remote:-nothing}, but this run built $GITHUB_SHA"
+            exit 1
+          fi
+      - name: Publish
+        # A draft first, so the release never appears without all of its assets.
+        # A re-run finishes a draft left by an earlier run and leaves a published release alone.
+        run: |
+          assets=(dist/simlease dist/simlease.sha256 dist/LICENSE dist/LICENSE.sha256)
+          draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)"
+          case "$draft" in
+            none)
+              gh release create "$TAG" --verify-tag --draft --title "simlease ${TAG#v}" --notes-file notes.md "${assets[@]}"
+              gh release edit "$TAG" --draft=false ;;
+            true)
+              gh release upload "$TAG" "${assets[@]}" --clobber
+              gh release edit "$TAG" --notes-file notes.md --draft=false ;;
+            false)
+              echo "$TAG is already published; checking its assets only" ;;
+          esac
+      - name: Download what a consumer downloads
+        run: |
+          mkdir check
+          cd check
+          for asset in simlease simlease.sha256 LICENSE LICENSE.sha256; do
+            # --retry-all-errors also retries a 404 from an asset URL that is not served yet.
+            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$asset" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$asset"
+            cmp "$asset" "../dist/$asset"
+          done
+          sha256sum -c simlease.sha256 LICENSE.sha256
+          grep -qx "SIMLEASE_VERSION=\"${TAG#v}\"" simlease

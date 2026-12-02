@@ -1069,9 +1069,18 @@ install_copy() {
 
 update_copy() { SIMLEASE_UPDATE_URL="file://$1" "$BASH_BIN" "$WORK/inst/simlease" "${2:-update}"; }
 
+# Publishes "<file>.sha256" next to each file, the way a release does.
+with_checksums() {
+  local file
+  for file in "$@"; do
+    (cd "$(dirname "$file")" && shasum -a 256 "$(basename "$file")") > "$file.sha256"
+  done
+}
+
 test_update_replaces_installed_script() {
   install_copy
   sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="9.9.9"/' "$ROOT/bin/simlease" > "$WORK/new"
+  with_checksums "$WORK/new"
   update_copy "$WORK/new" upgrade | grep -q -- '-> 9.9.9'
   expect "new script installed" cmp -s "$WORK/new" "$WORK/inst/simlease"
   expect "still executable" [ -x "$WORK/inst/simlease" ]
@@ -1091,6 +1100,8 @@ test_update_rejects_each_kind_of_bad_download() {
   awk 'NR == 2 { print "if then" } { print }' "$ROOT/bin/simlease" > "$WORK/syntax-error"
   awk '/^cmd_gc\(\) \{/ { exit } { print }' "$ROOT/bin/simlease" > "$WORK/truncated"
   awk '{ print } /^esac$/ { exit }' "$ROOT/bin/simlease" > "$WORK/cut-after-first-esac"
+  # Each fixture matches its checksum, so the script checks are what reject it.
+  with_checksums "$WORK/junk" "$WORK/no-shebang" "$WORK/no-version" "$WORK/syntax-error" "$WORK/truncated" "$WORK/cut-after-first-esac"
   local fixture rc
   for fixture in junk no-shebang no-version syntax-error truncated cut-after-first-esac missing; do
     rc=0
@@ -1101,21 +1112,100 @@ test_update_rejects_each_kind_of_bad_download() {
   expect "no temp file left" [ "$(ls -A "$WORK/inst")" = simlease ]
 }
 
+test_update_requires_a_matching_checksum() {
+  install_copy
+  sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="9.9.9"/' "$ROOT/bin/simlease" > "$WORK/new"
+  local kind rc
+  for kind in missing empty not-a-hash other-file; do
+    rm -f "$WORK/new.sha256"
+    case "$kind" in
+      empty) : > "$WORK/new.sha256" ;;
+      not-a-hash) echo 'Not Found' > "$WORK/new.sha256" ;;
+      other-file) (cd "$ROOT/bin" && shasum -a 256 simlease) > "$WORK/new.sha256" ;;
+    esac
+    rc=0
+    update_copy "$WORK/new" >/dev/null 2>"$WORK/err" || rc=$?
+    expect "$kind checksum rejected with exit 1" [ "$rc" = 1 ]
+    expect "$kind checksum reported" grep -q 'update failed: .*sha256' "$WORK/err"
+  done
+  expect "installed script unchanged" cmp -s "$ROOT/bin/simlease" "$WORK/inst/simlease"
+  expect "no temp file left" [ "$(ls -A "$WORK/inst")" = simlease ]
+
+  with_checksums "$WORK/new"
+  printf '#!/bin/sh\nexit 127\n' > "$WORK/bin/shasum"
+  chmod +x "$WORK/bin/shasum"
+  rc=0
+  update_copy "$WORK/new" >/dev/null 2>"$WORK/err" || rc=$?
+  rm "$WORK/bin/shasum"
+  expect "failing shasum is an update failure" [ "$rc" = 1 ]
+  expect "failing shasum reported" grep -q 'update failed: cannot compute the sha256' "$WORK/err"
+  expect "installed script still unchanged" cmp -s "$ROOT/bin/simlease" "$WORK/inst/simlease"
+
+  tr 'a-f' 'A-F' < "$WORK/new.sha256" > "$WORK/upper" && mv "$WORK/upper" "$WORK/new.sha256"
+  update_copy "$WORK/new" | grep -q -- '-> 9.9.9'
+  expect "uppercase checksum accepted" cmp -s "$WORK/new" "$WORK/inst/simlease"
+}
+
+test_check_version_matches_tag_script_and_changelog() {
+  mkdir -p "$WORK/repo/bin" "$WORK/repo/scripts"
+  cp "$ROOT/scripts/check-version.sh" "$WORK/repo/scripts/"
+  sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="1.2.3"/' "$ROOT/bin/simlease" > "$WORK/repo/bin/simlease"
+  printf '# Changelog\n\n## Unreleased\n\n## 1.2.3\n\n- x\n' > "$WORK/repo/CHANGELOG.md"
+  local check="$WORK/repo/scripts/check-version.sh" rc tag
+  expect "matching tag passes outside a git checkout" "$BASH_BIN" "$check" v1.2.3
+  expect "no tag checks the changelog only" "$BASH_BIN" "$check"
+  for tag in v1.2.4 1.2.3 v1.2 v1.2.3-rc.1 v1.2.30; do
+    rc=0
+    "$BASH_BIN" "$check" "$tag" >/dev/null 2>&1 || rc=$?
+    expect "tag $tag rejected" [ "$rc" = 1 ]
+  done
+
+  git -C "$WORK/repo" init -q
+  git -C "$WORK/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m t
+  git -C "$WORK/repo" tag v1.2.2
+  git -C "$WORK/repo" tag v1.2.3
+  git -C "$WORK/repo" tag v0.9.0-rc.1
+  expect "tag above the others passes" "$BASH_BIN" "$check" v1.2.3
+  git -C "$WORK/repo" tag v1.10.0
+  rc=0
+  "$BASH_BIN" "$check" v1.2.3 >/dev/null 2>"$WORK/err" || rc=$?
+  expect "tag below an existing one rejected" [ "$rc" = 1 ]
+  expect "higher tag named" grep -q 'v1.10.0' "$WORK/err"
+  git -C "$WORK/repo" tag -d v1.10.0 >/dev/null
+
+  printf '# Changelog\n\n## Unreleased\n\n- y\n\n## 1.2.3\n\n- x\n' > "$WORK/repo/CHANGELOG.md"
+  expect "entries under Unreleased are fine without a tag" "$BASH_BIN" "$check"
+  rc=0
+  "$BASH_BIN" "$check" v1.2.3 >/dev/null 2>&1 || rc=$?
+  expect "tag with entries under Unreleased rejected" [ "$rc" = 1 ]
+
+  printf '# Changelog\n\n## 1.2.30\n' > "$WORK/repo/CHANGELOG.md"
+  rc=0
+  "$BASH_BIN" "$check" >/dev/null 2>&1 || rc=$?
+  expect "missing changelog section rejected" [ "$rc" = 1 ]
+}
+
 test_update_refuses_symlink_and_git_tracked_script() {
   install_copy
   sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="9.9.9"/' "$ROOT/bin/simlease" > "$WORK/new"
+  with_checksums "$WORK/new"
   mkdir -p "$WORK/link"
   ln -s "$WORK/inst/simlease" "$WORK/link/simlease"
   local rc=0
-  SIMLEASE_UPDATE_URL="file://$WORK/new" "$BASH_BIN" "$WORK/link/simlease" update >/dev/null 2>&1 || rc=$?
+  SIMLEASE_UPDATE_URL="file://$WORK/new" "$BASH_BIN" "$WORK/link/simlease" update >/dev/null 2>"$WORK/err" || rc=$?
   expect "symlink refused" [ "$rc" = 1 ]
+  expect "symlink named as the reason" grep -q 'is a symlink' "$WORK/err"
   git -C "$WORK/inst" init -q
   update_copy "$WORK/new" >/dev/null
   expect "untracked script inside a repo updated" cmp -s "$WORK/new" "$WORK/inst/simlease"
   git -C "$WORK/inst" add simlease
+  # A download that would pass every other check, so only the git check can refuse it.
+  sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="9.9.10"/' "$ROOT/bin/simlease" > "$WORK/newer"
+  with_checksums "$WORK/newer"
   rc=0
-  update_copy "$ROOT/bin/simlease" >/dev/null 2>&1 || rc=$?
+  update_copy "$WORK/newer" >/dev/null 2>"$WORK/err" || rc=$?
   expect "git-tracked script refused" [ "$rc" = 1 ]
+  expect "git named as the reason" grep -q 'is tracked by git' "$WORK/err"
   expect "tracked script unchanged" cmp -s "$WORK/new" "$WORK/inst/simlease"
 }
 
