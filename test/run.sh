@@ -1069,9 +1069,18 @@ install_copy() {
 
 update_copy() { SIMLEASE_UPDATE_URL="file://$1" "$BASH_BIN" "$WORK/inst/simlease" "${2:-update}"; }
 
+# Publishes "<file>.sha256" next to each file, the way a release does.
+with_checksums() {
+  local file
+  for file in "$@"; do
+    (cd "$(dirname "$file")" && shasum -a 256 "$(basename "$file")") > "$file.sha256"
+  done
+}
+
 test_update_replaces_installed_script() {
   install_copy
   sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="9.9.9"/' "$ROOT/bin/simlease" > "$WORK/new"
+  with_checksums "$WORK/new"
   update_copy "$WORK/new" upgrade | grep -q -- '-> 9.9.9'
   expect "new script installed" cmp -s "$WORK/new" "$WORK/inst/simlease"
   expect "still executable" [ -x "$WORK/inst/simlease" ]
@@ -1091,6 +1100,8 @@ test_update_rejects_each_kind_of_bad_download() {
   awk 'NR == 2 { print "if then" } { print }' "$ROOT/bin/simlease" > "$WORK/syntax-error"
   awk '/^cmd_gc\(\) \{/ { exit } { print }' "$ROOT/bin/simlease" > "$WORK/truncated"
   awk '{ print } /^esac$/ { exit }' "$ROOT/bin/simlease" > "$WORK/cut-after-first-esac"
+  # Each fixture matches its checksum, so the script checks are what reject it.
+  with_checksums "$WORK/junk" "$WORK/no-shebang" "$WORK/no-version" "$WORK/syntax-error" "$WORK/truncated" "$WORK/cut-after-first-esac"
   local fixture rc
   for fixture in junk no-shebang no-version syntax-error truncated cut-after-first-esac missing; do
     rc=0
@@ -1101,9 +1112,49 @@ test_update_rejects_each_kind_of_bad_download() {
   expect "no temp file left" [ "$(ls -A "$WORK/inst")" = simlease ]
 }
 
+test_update_requires_a_matching_checksum() {
+  install_copy
+  sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="9.9.9"/' "$ROOT/bin/simlease" > "$WORK/new"
+  local kind rc
+  for kind in missing empty not-a-hash other-file; do
+    rm -f "$WORK/new.sha256"
+    case "$kind" in
+      empty) : > "$WORK/new.sha256" ;;
+      not-a-hash) echo 'Not Found' > "$WORK/new.sha256" ;;
+      other-file) (cd "$ROOT/bin" && shasum -a 256 simlease) > "$WORK/new.sha256" ;;
+    esac
+    rc=0
+    update_copy "$WORK/new" >/dev/null 2>"$WORK/err" || rc=$?
+    expect "$kind checksum rejected with exit 1" [ "$rc" = 1 ]
+    expect "$kind checksum reported" grep -q 'update failed: .*sha256' "$WORK/err"
+  done
+  expect "installed script unchanged" cmp -s "$ROOT/bin/simlease" "$WORK/inst/simlease"
+  expect "no temp file left" [ "$(ls -A "$WORK/inst")" = simlease ]
+}
+
+test_check_version_matches_tag_script_and_changelog() {
+  mkdir -p "$WORK/repo/bin" "$WORK/repo/scripts"
+  cp "$ROOT/scripts/check-version.sh" "$WORK/repo/scripts/"
+  sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="1.2.3"/' "$ROOT/bin/simlease" > "$WORK/repo/bin/simlease"
+  printf '# Changelog\n\n## Unreleased\n\n## 1.2.3 - 2026-01-01\n\n- x\n' > "$WORK/repo/CHANGELOG.md"
+  local check="$WORK/repo/scripts/check-version.sh" rc tag
+  expect "matching tag passes" "$BASH_BIN" "$check" v1.2.3
+  expect "no tag checks the changelog only" "$BASH_BIN" "$check"
+  for tag in v1.2.4 1.2.3 v1.2 v1.2.3-rc.1 v1.2.30; do
+    rc=0
+    "$BASH_BIN" "$check" "$tag" >/dev/null 2>&1 || rc=$?
+    expect "tag $tag rejected" [ "$rc" = 1 ]
+  done
+  printf '# Changelog\n\n## 1.2.30 - 2026-01-01\n' > "$WORK/repo/CHANGELOG.md"
+  rc=0
+  "$BASH_BIN" "$check" v1.2.3 >/dev/null 2>&1 || rc=$?
+  expect "missing changelog section rejected" [ "$rc" = 1 ]
+}
+
 test_update_refuses_symlink_and_git_tracked_script() {
   install_copy
   sed 's/^SIMLEASE_VERSION=.*/SIMLEASE_VERSION="9.9.9"/' "$ROOT/bin/simlease" > "$WORK/new"
+  with_checksums "$WORK/new"
   mkdir -p "$WORK/link"
   ln -s "$WORK/inst/simlease" "$WORK/link/simlease"
   local rc=0

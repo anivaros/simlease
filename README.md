@@ -22,7 +22,9 @@ cd simlease
 
 This installs `~/.local/bin/simlease`, writes `~/.config/simlease/config.json` from [`config.example.json`](config.example.json) if you do not have one, and loads the `dev.simlease.gc` launchd agent, which runs `gc`. Options: `--prefix DIR`, `--no-agent`, `--uninstall` (keeps config and state).
 
-To update, run `simlease update`. It downloads `bin/simlease` from the `main` branch and replaces the installed script. Leases, config and the launchd agent stay as they are. `update` always installs what `main` has, even if your copy is newer. It refuses a symlink or a script that git tracks: run `git pull` there instead. Version 0.1.0 has no `update`: update it once with `git pull` and `./install.sh`.
+To install a [release](#releases) instead of `main`, clone its tag: `git clone --branch v0.3.0 https://github.com/anivaros/simlease.git`.
+
+To update, run `simlease update`. It downloads the script of the latest [release](#releases) and its `simlease.sha256`, checks the checksum, and replaces the installed script. Leases, config and the launchd agent stay as they are. `update` always installs the latest release, even if your copy is newer (for example one installed from `main`). It refuses a symlink or a script that git tracks: run `git pull` there instead. Version 0.1.0 has no `update`: update it once with `git pull` and `./install.sh`. Version 0.2.0 updates from `main`; the script it gets there follows releases from then on.
 
 Check what the pools resolve to on your machine:
 
@@ -72,7 +74,7 @@ while sleep 300; do simlease heartbeat "$udid"; done &
 | `reboot <udid>` | Restarts and checks a device held by the current session's live lease. |
 | `doctor` | Resolved pools, their devices and `status`. |
 | `version` | Prints the version. |
-| `update` (or `upgrade`) | Replaces the installed script with the latest one from `main`. Set `SIMLEASE_UPDATE_URL` to use another source. |
+| `update` (or `upgrade`) | Replaces the installed script with the latest release, after checking it against the release's `simlease.sha256`. Set `SIMLEASE_UPDATE_URL` to use another source; the checksum must then be at `$SIMLEASE_UPDATE_URL.sha256`. |
 
 Exit codes: `0` ok, `1` update failed, `2` usage or config error, `3` nothing acquired, `4` partial failure (for example a lease owned by someone else). A failed tool such as `jq` or `simctl` can end the run with its own exit code.
 
@@ -195,6 +197,45 @@ And make the rule mechanical. For Claude Code, deny direct device management in 
   }
 }
 ```
+
+## Releases
+
+A release is a tag `vX.Y.Z` with a GitHub release. [CHANGELOG.md](CHANGELOG.md) says what changed in each one, above all in what other tools depend on: config keys, exit codes, commands and flags, and the text of `status` and other messages.
+
+### Pin and verify a release
+
+Each release has these assets at `https://github.com/anivaros/simlease/releases/download/v<version>/<asset>`:
+
+| Asset | Content |
+|---|---|
+| `simlease` | `bin/simlease` at the tag. Its `SIMLEASE_VERSION` is the tag's version. |
+| `simlease.sha256` | SHA-256 of `simlease`, as `<hash>  simlease`. |
+| `LICENSE` | The license, to ship next to the script. |
+| `LICENSE.sha256` | SHA-256 of `LICENSE`, as `<hash>  LICENSE`. |
+
+```bash
+base=https://github.com/anivaros/simlease/releases/download/v0.3.0
+curl -fsSL -O "$base/simlease" -O "$base/simlease.sha256"
+shasum -a 256 -c simlease.sha256
+```
+
+A tool that pins a version should also pin the hash from that release's `simlease.sha256` and compare each download with the pinned hash: the `.sha256` file catches a broken download, the pinned hash also catches an asset that was replaced later. `https://github.com/anivaros/simlease/releases/latest/download/<asset>` always serves the newest release; `simlease update` uses it.
+
+### Cut a release
+
+1. In a pull request, set `SIMLEASE_VERSION="X.Y.Z"` in `bin/simlease`, rename `## Unreleased` in `CHANGELOG.md` to `## X.Y.Z - YYYY-MM-DD` and add a new empty `## Unreleased` above it. Merge it into `main`. While simlease is 0.x, raise the minor version when something consumers depend on changes incompatibly, the patch version otherwise.
+2. Tag that commit on `main` and push the tag:
+
+   ```bash
+   git switch main && git pull --ff-only
+   scripts/check-version.sh vX.Y.Z
+   git tag -a vX.Y.Z -m "simlease X.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+3. The `release` workflow checks that the tag, `SIMLEASE_VERSION` and the changelog agree and that the commit is on `main`, runs the tests, and only then publishes the release with the assets above. It downloads them again and checks their hashes at the end.
+
+If the workflow fails before it publishes, delete the tag (`git push origin :refs/tags/vX.Y.Z && git tag -d vX.Y.Z`), and any draft release it left, fix the cause and tag again. Never move or reuse a tag once its release is published: consumers have pinned its hash. Fix it with a new version.
 
 ## Development
 
